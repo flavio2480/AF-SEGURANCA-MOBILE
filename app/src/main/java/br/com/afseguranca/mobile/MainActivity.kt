@@ -122,9 +122,7 @@ class MainActivity : ComponentActivity() {
         root.addView(cameraList)
         addButton("ADICIONAR MANUALMENTE") { showCameraForm(JSONObject()) }
         addButton("LER QR CODE") { launchQrScanner() }
-        addButton("BUSCAR NA REDE WI-FI") {
-            Toast.makeText(this, "Descoberta automática ONVIF ainda será implementada.", Toast.LENGTH_LONG).show()
-        }
+        addButton("BUSCAR NA REDE WI-FI (ONVIF)") { discoverOnvifCameras() }
         root.addView(TextView(this).apply {
             text = "\nRTSP AO VIVO • Informe endereço, porta, usuário, senha e caminho RTSP. A câmera precisa permitir acesso RTSP pela rede do celular. Câmeras Mibo ou serviços proprietários podem exigir integração oficial."
             textSize = 12f
@@ -132,6 +130,34 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 12, 0, 8)
         })
         setContentView(scroll)
+    }
+
+    private fun discoverOnvifCameras() {
+        if (loadCameras().length() >= 25) {
+            Toast.makeText(this, "Limite de 25 câmeras atingido.", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Procurando dispositivos ONVIF na rede local...", Toast.LENGTH_LONG).show()
+        OnvifDiscovery.discover(this) { devices, error ->
+            if (devices.isEmpty()) {
+                val message = error ?: "Nenhum dispositivo ONVIF encontrado. Confirme se celular e câmera estão no mesmo Wi-Fi e se ONVIF está ativado."
+                AlertDialog.Builder(this).setTitle("Busca ONVIF").setMessage(message).setPositiveButton("OK", null).show()
+                return@discover
+            }
+            val labels = devices.map { it.name + " • " + it.host }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Dispositivos encontrados: " + devices.size)
+                .setItems(labels) { _, which ->
+                    val device = devices[which]
+                    val prefill = JSONObject().apply {
+                        put("name", device.name); put("host", device.host); put("port", 554)
+                        put("user", ""); put("stream", "")
+                    }
+                    AlertDialog.Builder(this).setTitle("Dispositivo localizado")
+                        .setMessage("IP: " + device.host + "\nEndereço ONVIF: " + device.xaddr + "\n\nA busca localizou o equipamento. Para abrir o vídeo, ainda precisamos de usuário, senha e caminho RTSP.")
+                        .setNegativeButton("FECHAR", null)
+                        .setPositiveButton("CADASTRAR") { _, _ -> showCameraForm(prefill) }.show()
+                }.setNegativeButton("FECHAR", null).show()
+        }
     }
 
     private fun launchQrScanner() {
