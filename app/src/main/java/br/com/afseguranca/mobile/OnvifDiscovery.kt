@@ -24,9 +24,10 @@ object OnvifDiscovery {
             try {
                 lock.setReferenceCounted(false)
                 lock.acquire()
-                socket = DatagramSocket()
-                socket.soTimeout = 350
-                socket.broadcast = true
+                val sock = DatagramSocket()
+                socket = sock
+                sock.soTimeout = 350
+                sock.broadcast = true
                 val probe = """<?xml version="1.0" encoding="UTF-8"?>
 <e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl">
 <e:Header><w:MessageID>urn:uuid:${UUID.randomUUID()}</w:MessageID><w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header>
@@ -34,13 +35,13 @@ object OnvifDiscovery {
                 val bytes = probe.toByteArray(Charsets.UTF_8)
                 val target = InetAddress.getByName("239.255.255.250")
                 val packet = DatagramPacket(bytes, bytes.size, target, 3702)
-                repeat(3) { socket.send(packet); Thread.sleep(180) }
+                repeat(3) { sock.send(packet); Thread.sleep(180) }
                 val deadline = System.currentTimeMillis() + 5500
                 val buffer = ByteArray(8192)
                 while (System.currentTimeMillis() < deadline) {
                     try {
                         val response = DatagramPacket(buffer, buffer.size)
-                        socket.receive(response)
+                        sock.receive(response)
                         val xml = String(response.data, response.offset, response.length, Charsets.UTF_8)
                         val xaddr = Regex("<(?:\\w+:)?XAddrs[^>]*>(.*?)</(?:\\w+:)?XAddrs>", RegexOption.IGNORE_CASE)
                             .find(xml)?.groupValues?.get(1)?.trim()?.split(Regex("\\s+"))?.firstOrNull()
