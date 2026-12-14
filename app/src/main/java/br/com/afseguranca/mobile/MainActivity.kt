@@ -4,12 +4,14 @@ import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,6 +24,8 @@ import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
@@ -122,6 +126,7 @@ class MainActivity : ComponentActivity() {
         root.addView(cameraList)
         addButton("ADICIONAR MANUALMENTE") { showCameraForm(JSONObject()) }
         addButton("LER QR CODE") { launchQrScanner() }
+        addButton("GERAR QR PARA CONFIGURAR CÂMERA") { showProvisionQrForm() }
         addButton("BUSCAR NA REDE WI-FI (ONVIF)") { discoverOnvifCameras() }
         root.addView(TextView(this).apply {
             text = "\nRTSP AO VIVO • Informe endereço, porta, usuário, senha e caminho RTSP. A câmera precisa permitir acesso RTSP pela rede do celular. Câmeras Mibo ou serviços proprietários podem exigir integração oficial."
@@ -130,6 +135,73 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 12, 0, 8)
         })
         setContentView(scroll)
+    }
+
+    private fun showProvisionQrForm() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 8, 28, 0)
+        }
+        fun input(hint: String, secret: Boolean = false): EditText =
+            EditText(this).apply {
+                this.hint = hint
+                setSingleLine(true)
+                if (secret) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                form.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        val ssid = input("Nome exato da rede Wi-Fi (2,4 GHz)")
+        val password = input("Senha do Wi-Fi", true)
+        val cameraId = input("Identificador da câmera (campo i do QR de referência)")
+        AlertDialog.Builder(this)
+            .setTitle("QR de configuração CareCam")
+            .setMessage("Preencha os dados da rede 2,4 GHz e o identificador da câmera. O formato segue os campos observados no QR de referência: n, p, i, f e c.")
+            .setView(form)
+            .setNegativeButton("CANCELAR", null)
+            .setPositiveButton("GERAR QR") { _, _ ->
+                val network = ssid.text.toString()
+                val secret = password.text.toString()
+                val deviceId = cameraId.text.toString()
+                if (network.isBlank() || secret.isBlank() || deviceId.isBlank()) {
+                    Toast.makeText(this, "Preencha rede, senha e identificador da câmera.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                if (listOf(network, secret, deviceId).any { it.contains("&") || it.contains("=") }) {
+                    Toast.makeText(this, "Remova os caracteres & e = dos campos para evitar erro no QR.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val payload = "n=" + network + "&p=" + secret + "&i=" + deviceId + "&f=32&c=BR"
+                try {
+                    val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 900, 900)
+                    val bitmap = Bitmap.createBitmap(900, 900, Bitmap.Config.RGB_565)
+                    for (x in 0 until 900) for (y in 0 until 900) {
+                        bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                    }
+                    val image = ImageView(this).apply {
+                        setImageBitmap(bitmap)
+                        adjustViewBounds = true
+                        setPadding(12, 12, 12, 12)
+                    }
+                    val content = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        addView(image, ViewGroup.LayoutParams.MATCH_PARENT, 920)
+                        addView(TextView(this@MainActivity).apply {
+                            text = "Aproxime a tela da lente a 10–20 cm. Aguarde o aviso sonoro da câmera."
+                            textSize = 14f
+                            gravity = Gravity.CENTER
+                            setPadding(12, 8, 12, 12)
+                        })
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("QR pronto para leitura")
+                        .setView(content)
+                        .setPositiveButton("FECHAR", null)
+                        .show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Não foi possível gerar o QR Code: " + (e.message ?: "erro"), Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     private fun discoverOnvifCameras() {
