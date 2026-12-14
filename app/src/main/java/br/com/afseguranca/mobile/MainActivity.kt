@@ -1,6 +1,6 @@
 package br.com.afseguranca.mobile
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
@@ -19,7 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("af_cameras", MODE_PRIVATE) }
     private lateinit var root: LinearLayout
     private lateinit var count: TextView
