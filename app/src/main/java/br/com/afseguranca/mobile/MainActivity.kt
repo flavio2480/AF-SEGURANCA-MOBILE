@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
+import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
@@ -13,19 +14,37 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.ui.PlayerView
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("af_cameras", MODE_PRIVATE) }
+    private val securePrefs by lazy {
+        val masterKey = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(
+            this, "af_camera_secrets", masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
     private lateinit var root: LinearLayout
     private lateinit var count: TextView
     private lateinit var cameraList: LinearLayout
     private lateinit var gridInfo: TextView
     private var gridSize = 4
+    private val players = mutableListOf<ExoPlayer>()
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) showCameraForm(parseQr(result.contents))
@@ -38,6 +57,16 @@ class MainActivity : ComponentActivity() {
         refreshCameras()
     }
 
+    override fun onDestroy() {
+        releasePlayers()
+        super.onDestroy()
+    }
+
+    private fun releasePlayers() {
+        players.forEach { it.release() }
+        players.clear()
+    }
+
     private fun buildHome() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -46,34 +75,31 @@ class MainActivity : ComponentActivity() {
         }
         val scroll = ScrollView(this)
         scroll.addView(root)
-        val title = TextView(this).apply {
+        root.addView(TextView(this).apply {
             text = "AF SEGURANÇA"
             textSize = 25f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-        }
-        root.addView(title, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        val subtitle = TextView(this).apply {
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(TextView(this).apply {
             text = "MOBILE • CENTRAL DE MONITORAMENTO"
             textSize = 12f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
             setPadding(0, 8, 0, 18)
-        }
-        root.addView(subtitle)
+        })
         count = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.WHITE)
             setPadding(0, 8, 0, 12)
         }
         root.addView(count)
-        val panelTitle = TextView(this).apply {
-            text = "PAINEL DE VISUALIZAÇÃO"
+        root.addView(TextView(this).apply {
+            text = "PAINEL DE VISUALIZAÇÃO AO VIVO"
             textSize = 14f
             setTextColor(Color.WHITE)
             setPadding(0, 10, 0, 8)
-        }
-        root.addView(panelTitle)
+        })
         val selector = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val selectorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         selector.addView(selectorRow)
@@ -97,10 +123,10 @@ class MainActivity : ComponentActivity() {
         addButton("ADICIONAR MANUALMENTE") { showCameraForm(JSONObject()) }
         addButton("LER QR CODE") { launchQrScanner() }
         addButton("BUSCAR NA REDE WI-FI") {
-            Toast.makeText(this, "Busca de câmeras na rede ainda será implementada.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Descoberta automática ONVIF ainda será implementada.", Toast.LENGTH_LONG).show()
         }
         root.addView(TextView(this).apply {
-            text = "\nCADASTRO LOCAL • O QR Code pode preencher os dados se contiver informações compatíveis. A leitura não garante acesso à câmera; vídeo ao vivo e busca na rede ainda não estão implementados."
+            text = "\nRTSP AO VIVO • Informe endereço, porta, usuário, senha e caminho RTSP. A câmera precisa permitir acesso RTSP pela rede do celular. Câmeras Mibo ou serviços proprietários podem exigir integração oficial."
             textSize = 12f
             setTextColor(Color.LTGRAY)
             setPadding(0, 12, 0, 8)
@@ -155,7 +181,10 @@ class MainActivity : ComponentActivity() {
             camera.put("port", if (uri.port > 0) uri.port else 554)
             camera.put("stream", uri.rawPath ?: "")
             val info = uri.rawUserInfo
-            if (!info.isNullOrBlank()) camera.put("user", info.substringBefore(":"))
+            if (!info.isNullOrBlank()) {
+                camera.put("user", info.substringBefore(":"))
+                camera.put("qrPassword", info.substringAfter(":", ""))
+            }
         } catch (_: Exception) {
             camera.put("stream", url)
         }
@@ -178,21 +207,23 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 8, 28, 0)
         }
-        fun field(hint: String, key: String, defaultValue: String = ""): EditText =
+        fun field(hint: String, key: String, defaultValue: String = "", secret: Boolean = false): EditText =
             EditText(this).apply {
                 this.hint = hint
                 setSingleLine(true)
+                if (secret) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
                 setText(prefill.optString(key).ifBlank { defaultValue })
                 form.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         val name = field("Nome da câmera (ex.: Entrada)", "name", "Câmera " + (current.length() + 1))
-        val host = field("IP ou endereço", "host")
+        val host = field("IP ou endereço da câmera", "host")
         val port = field("Porta (padrão RTSP: 554)", "port", "554")
         val user = field("Usuário da câmera", "user")
-        val stream = field("Caminho RTSP (opcional)", "stream")
+        val password = field("Senha da câmera", "qrPassword", secret = true)
+        val stream = field("Caminho RTSP (ex.: /cam/realmonitor?channel=1&subtype=0)", "stream")
         AlertDialog.Builder(this)
             .setTitle(if (prefill.has("host")) "Conferir dados do QR Code" else "Cadastro manual • " + (current.length() + 1) + "/25")
-            .setMessage("Confira os dados antes de salvar. A leitura do QR não valida a conexão.")
+            .setMessage("A senha será guardada nas preferências criptografadas deste celular.")
             .setView(form)
             .setNegativeButton("CANCELAR", null)
             .setPositiveButton("SALVAR") { _, _ ->
@@ -203,17 +234,20 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Informe nome, endereço e uma porta válida.", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
+                val id = UUID.randomUUID().toString()
                 val camera = JSONObject().apply {
+                    put("id", id)
                     put("name", cameraName)
                     put("host", address)
                     put("port", portValue.toInt())
                     put("user", user.text.toString().trim())
                     put("stream", stream.text.toString().trim())
                 }
+                securePrefs.edit().putString(id, password.text.toString()).apply()
                 current.put(camera)
                 prefs.edit().putString("items", current.toString()).apply()
                 refreshCameras()
-                Toast.makeText(this, "Cadastro salvo neste celular. Vídeo ainda não conectado.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Câmera cadastrada. Tentando abrir o RTSP.", Toast.LENGTH_LONG).show()
             }
             .show()
     }
@@ -221,7 +255,21 @@ class MainActivity : ComponentActivity() {
     private fun loadCameras(): JSONArray =
         try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
 
+    private fun makeRtspUrl(camera: JSONObject): String {
+        val host = camera.optString("host").trim()
+        val stream = camera.optString("stream").trim()
+        if (host.startsWith("rtsp://")) return host
+        val port = camera.optInt("port", 554)
+        val user = camera.optString("user").trim()
+        val id = camera.optString("id")
+        val password = if (id.isNotBlank()) securePrefs.getString(id, "") ?: "" else ""
+        val auth = if (user.isNotBlank()) Uri.encode(user) + ":" + Uri.encode(password) + "@" else ""
+        val path = if (stream.isBlank()) "" else if (stream.startsWith("/")) stream else "/" + stream
+        return "rtsp://" + auth + host + ":" + port + path
+    }
+
     private fun refreshCameras() {
+        releasePlayers()
         val items = loadCameras()
         count.text = items.length().toString() + " / 25 câmeras cadastradas"
         gridInfo.text = "Exibindo " + gridSize + " posição(ões) • selecione 1, 4, 9, 16 ou 25"
@@ -240,24 +288,54 @@ class MainActivity : ComponentActivity() {
                 val tile = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(4, 12, 4, 12)
+                    setPadding(3, 5, 3, 5)
                     setBackgroundColor(Color.rgb(28, 39, 54))
                 }
+                val label = if (camera != null) camera.optString("name", "Câmera " + (index + 1)) else "CÂMERA " + (index + 1)
                 tile.addView(TextView(this).apply {
-                    text = if (camera != null) camera.optString("name", "Câmera " + (index + 1)) else "CÂMERA " + (index + 1)
-                    textSize = if (gridSize >= 16) 10f else 12f
+                    text = label
+                    textSize = if (gridSize >= 16) 9f else 12f
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
                 })
-                tile.addView(TextView(this).apply {
-                    text = if (camera != null) "CADASTRADA\nSEM VÍDEO" else "SEM SINAL\nDEMONSTRAÇÃO"
-                    textSize = if (gridSize >= 16) 8f else 10f
-                    setTextColor(Color.LTGRAY)
-                    gravity = Gravity.CENTER
-                    setPadding(0, 8, 0, 0)
-                })
-                val params = LinearLayout.LayoutParams(0, if (gridSize == 1) 230 else 104, 1f)
-                params.setMargins(3, 3, 3, 3)
+                if (camera != null) {
+                    val playerView = PlayerView(this).apply {
+                        useController = true
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    tile.addView(playerView, ViewGroup.LayoutParams.MATCH_PARENT, if (gridSize == 1) 250 else if (gridSize >= 16) 90 else 150)
+                    val player = ExoPlayer.Builder(this).build()
+                    players.add(player)
+                    playerView.player = player
+                    player.addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            Toast.makeText(this@MainActivity, label + ": falha no RTSP. Confira endereço, credenciais e acesso à rede.", Toast.LENGTH_LONG).show()
+                        }
+                    })
+                    val url = makeRtspUrl(camera)
+                    try {
+                        val item = MediaItem.fromUri(url)
+                        val source = RtspMediaSource.Factory().setForceUseRtpTcp(true).createMediaSource(item)
+                        player.setMediaSource(source)
+                        player.prepare()
+                        player.playWhenReady = true
+                    } catch (_: Exception) {
+                        tile.addView(TextView(this).apply {
+                            text = "URL RTSP inválida"
+                            setTextColor(Color.RED)
+                        })
+                    }
+                } else {
+                    tile.addView(TextView(this).apply {
+                        text = "AGUARDANDO CADASTRO"
+                        textSize = 9f
+                        setTextColor(Color.LTGRAY)
+                        gravity = Gravity.CENTER
+                        setPadding(0, 16, 0, 16)
+                    })
+                }
+                val params = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                params.setMargins(2, 2, 2, 2)
                 row.addView(tile, params)
                 index++
             }
